@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -23,16 +23,63 @@ const (
 	perFileChars  = 2000                     // 各ファイルで取り込むパッチ文字数上限
 )
 
-var excludeRe = regexp.MustCompile(`(^|/)(dist|build|vendor|node_modules)/|\.lock$|\.min\.[^/]+$|\.map$`)
+// 厳密な除外パターン：ビルド成果物、依存関係、ログ、キャッシュファイルなどを除外
+var excludeRe = regexp.MustCompile(`(?i)` + // 大文字小文字を区別しない
+	`^(.*/)?` + // オプションのディレクトリプレフィックス
+	`(` +
+	// ビルド/出力ディレクトリ
+	`(dist|build|out|target)/` +
+	// 依存関係ディレクトリ
+	`|vendor/|node_modules/|__pycache__/|\.nuget/` +
+	// バージョン管理
+	`|\.git/|\.svn/|\.hg/` +
+	// IDE/エディタファイル
+	`|\.vscode/|\.idea/|\.vs/|\.settings/|\.project|\.classpath` +
+	// OS固有ファイル
+	`|\.DS_Store|Thumbs\.db|desktop\.ini` +
+	// ログファイル
+	`|.*\.log$|npm-debug\.log\*|yarn-error\.log\*` +
+	// ロックファイル
+	`|.*\.lock$|package-lock\.json$|yarn\.lock$|composer\.lock$` +
+	// 圧縮/アーカイブ
+	`|.*\.zip$|.*\.tar\.gz$|.*\.rar$|.*\.7z$` +
+	// バイナリ/実行ファイル
+	`|.*\.exe$|.*\.dll$|.*\.so$|.*\.dylib$|.*\.app$` +
+	// ソースマップ/ミニファイ
+	`|.*\.map$|.*\.min\.[a-z]+$` +
+	// 一時/キャッシュファイル
+	`|.*\.tmp$|.*\.temp$|.*\.cache$|.*\.bak$` +
+	// 設定/環境ファイル
+	`|\.env$|\.env\..*|\.config$|\.conf$` +
+	// ドキュメント生成
+	`|docs/|javadoc/|doxygen/` +
+	// テスト結果/カバレッジ
+	`|coverage/|\.nyc_output/|test-results/` +
+	// パッケージング
+	`|pkg/|\.pkg/` +
+	`)$`)
+
+// ========== デバッグログ ==========
+func debugLog(format string, args ...interface{}) {
+	if os.Getenv("COMMIT_AI_DEBUG") == "1" {
+		fmt.Fprintf(os.Stderr, "[DEBUG] "+format+"\n", args...)
+	}
+}
 
 // ========== ユーティリティ ==========
 func runGit(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = os.Environ()
+	// ワーキングディレクトリをプロジェクトルートに設定
+	cwd, _ := os.Getwd()
+	cmd.Dir = cwd
+	debugLog("Running git command: git %v (cwd: %s)", args, cwd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		debugLog("Git command failed: %v, output: %s", err, string(out))
 		return out, errors.New(strings.TrimSpace(string(out)))
 	}
+	debugLog("Git command succeeded, output length: %d", len(out))
 	return out, nil
 }
 
@@ -76,50 +123,90 @@ func hasNonCommentContent(path string) bool {
 
 // ========== 差分収集（サイズ/バイナリ除外込み） ==========
 func collectPrompt(ctx context.Context) (string, error) {
-	// NUL区切り numstat: (add, del, path) の3つで1セット
-	raw, err := runGit(ctx, "diff", "--cached", "--numstat", "-z")
-	if err != nil || len(raw) == 0 {
+	debugLog("Collecting staged changes...")
+
+	// 改行区切り numstat: (add, del, path) の3つで1行
+	raw, err := runGit(ctx, "diff", "--cached", "--numstat")
+	if err != nil {
+		debugLog("ERROR: git diff --cached failed: %v", err)
+		return "", err
+	}
+	if len(raw) == 0 {
+		debugLog("No staged changes found")
 		return "", nil
 	}
-	parts := bytes.Split(raw, []byte{0})
+	// numstatの出力を安全にパース
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	debugLog("Numstat lines count: %d", len(lines))
 
 	var b strings.Builder
 	b.WriteString("次の差分から、1行の簡潔なConventional Commits形式のコミットメッセージを日本語で作成してください。複数ファイルの場合は主旨を要約し、1行のみを返してください。\n")
 
 	total := 0
-	for i := 0; i+2 < len(parts); i += 3 {
-		add := string(parts[i])
-		del := string(parts[i+1])
-		path := string(parts[i+2])
-		if path == "" {
+	fileCount := 0
+
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
+
+		debugLog("Processing line: %q", line)
+
+		// タブ区切りでパース
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			debugLog("Skipping invalid line format: %q", line)
+			continue
+		}
+
+		add := fields[0]
+		del := fields[1]
+		path := fields[2]
+
+		debugLog("Parsed - add:%s, del:%s, path:%s", add, del, path)
+
 		if excludeRe.MatchString(path) {
+			debugLog("Excluding file (matches exclude pattern): %s", path)
 			continue
 		}
 		// バイナリは numstat が '-' になる
 		if add == "-" || del == "-" {
+			debugLog("Excluding file (binary): %s", path)
 			continue
 		}
 		// Index上のblobサイズでフィルタ
 		if sz, err := blobSizeInIndex(ctx, path); err == nil && sz > maxFileBytes {
+			debugLog("Excluding file (too large: %d bytes): %s", sz, path)
 			continue
 		}
-		patch, _ := runGit(ctx, "diff", "--cached", "--unified=0", "--no-color", "--", path)
+		patch, err := runGit(ctx, "diff", "--cached", "--unified=0", "--no-color", "--", path)
+		if err != nil {
+			debugLog("Failed to get diff for %s: %v", path, err)
+			continue
+		}
 		if len(patch) == 0 {
+			debugLog("No diff content for: %s", path)
 			continue
 		}
 		if len(patch) > perFileChars {
+			debugLog("Truncating diff for %s (from %d to %d chars)", path, len(patch), perFileChars)
 			patch = patch[:perFileChars]
 		}
 		if total+len(patch) > maxTotalBytes {
+			debugLog("Reached max total bytes (%d), stopping", maxTotalBytes)
 			break
 		}
 		b.WriteString("\n--- file: " + path + "\n")
 		b.Write(patch)
 		total += len(patch)
+		fileCount++
+		debugLog("Added file to prompt: %s (%d chars)", path, len(patch))
 	}
+	debugLog("Processed %d files, total prompt length: %d", fileCount, total)
+
 	if total == 0 {
+		debugLog("No files to process after filtering")
 		return "", nil
 	}
 	return b.String(), nil
@@ -127,50 +214,112 @@ func collectPrompt(ctx context.Context) (string, error) {
 
 // ========== メイン ==========
 func main() {
+	debugLog("Commit AI started with args: %v", os.Args)
+
 	// 引数: <msg_file> <commit_source> [<sha1>]
-	if len(os.Args) < 2 {
+	// または: stdout (手動テスト用)
+	stdoutMode := false
+	if len(os.Args) >= 2 && os.Args[1] == "stdout" {
+		stdoutMode = true
+		debugLog("Running in stdout mode for manual testing")
+	}
+
+	if !stdoutMode && len(os.Args) < 2 {
+		debugLog("ERROR: Insufficient arguments (need at least 2, got %d)", len(os.Args))
+		fmt.Println("Usage:")
+		fmt.Println("  For git hook: <msg_file> <commit_source> [<sha1>]")
+		fmt.Println("  For manual test: stdout")
 		return
 	}
-	msgFile := os.Args[1]
-	commitSource := ""
-	if len(os.Args) >= 3 {
-		commitSource = os.Args[2]
+
+	var msgFile string
+	var commitSource string
+	if !stdoutMode {
+		msgFile = os.Args[1]
+		commitSource = ""
+		if len(os.Args) >= 3 {
+			commitSource = os.Args[2]
+		}
+		debugLog("Message file: %s, Commit source: %s", msgFile, commitSource)
 	}
 
 	// -m 指定や既存メッセージがあれば尊重（上書きしたいならここを外す）
-	if commitSource == "message" || hasNonCommentContent(msgFile) {
-		return
+	// stdoutModeの場合はこのチェックをスキップ
+	if !stdoutMode {
+		if commitSource == "message" {
+			debugLog("SKIP: Commit source is 'message' (manual commit message specified)")
+			return
+		}
+		if hasNonCommentContent(msgFile) {
+			debugLog("SKIP: Message file already has content")
+			return
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	prompt, err := collectPrompt(ctx)
-	if err != nil || strings.TrimSpace(prompt) == "" {
+	if err != nil {
+		debugLog("ERROR: Failed to collect prompt: %v", err)
 		return
 	}
+	if strings.TrimSpace(prompt) == "" {
+		debugLog("SKIP: No staged changes found or all files excluded")
+		return
+	}
+	debugLog("Prompt collected successfully (length: %d)", len(prompt))
 
 	apiKey := os.Getenv("OPENAI_API_KEY")
 	if apiKey == "" {
+		debugLog("ERROR: OPENAI_API_KEY environment variable is not set")
 		return
 	}
+	debugLog("API key found (length: %d)", len(apiKey))
 	client := openai.NewClient(option.WithAPIKey(apiKey))
 
 	// 公式SDKの Chat Completions を利用（READMEのパターン） :contentReference[oaicite:1]{index=1}
+	debugLog("Calling OpenAI API with model: %s", model)
 	resp, err := client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
 		Model:    model,
 		Messages: []openai.ChatCompletionMessageParamUnion{openai.SystemMessage("あなたは優れたGitコミットメッセージライターです。出力は1行のみ。コードフェンス禁止。"), openai.UserMessage(prompt)},
 		// 温度などを詰めたい場合は openai.Float(0.2) のように指定できます
 	})
-	if err != nil || len(resp.Choices) == 0 {
+	if err != nil {
+		debugLog("ERROR: OpenAI API call failed: %v", err)
 		return
 	}
+	if len(resp.Choices) == 0 {
+		debugLog("ERROR: No choices returned from OpenAI API")
+		return
+	}
+	debugLog("OpenAI API call successful")
+
 	msg := strings.TrimSpace(resp.Choices[0].Message.Content)
+	debugLog("Raw AI response: %q", msg)
+
 	if i := strings.IndexByte(msg, '\n'); i >= 0 {
 		msg = msg[:i]
+		debugLog("Trimmed message after newline: %q", msg)
 	}
 	if msg == "" {
+		debugLog("ERROR: Generated message is empty")
 		return
 	}
-	_ = os.WriteFile(msgFile, []byte(msg+"\n"), 0o644)
+
+	debugLog("Final commit message: %q", msg)
+
+	if stdoutMode {
+		// 手動テストモード: 標準出力に出力
+		fmt.Println(msg)
+		debugLog("SUCCESS: Commit message printed to stdout")
+	} else {
+		// Gitフックモード: ファイルに書き込み
+		err = os.WriteFile(msgFile, []byte(msg+"\n"), 0o644)
+		if err != nil {
+			debugLog("ERROR: Failed to write message file: %v", err)
+		} else {
+			debugLog("SUCCESS: Commit message written to file")
+		}
+	}
 }

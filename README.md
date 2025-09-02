@@ -95,6 +95,27 @@ git add src/main.go
 git commit
 ```
 
+### 手動テスト
+
+Gitフックをインストールせずに手動でテストするには：
+
+```bash
+# まずファイルをステージング
+git add <ファイル名>
+
+# 手動テスト実行（標準出力にコミットメッセージが出力）
+./prepare-commit-msg stdout
+```
+
+### デバッグテスト
+
+デバッグログ付きでテストするには：
+
+```bash
+# デバッグモードで手動テスト
+COMMIT_AI_DEBUG=1 ./prepare-commit-msg stdout
+```
+
 生成されるメッセージ例：
 - `feat: 新機能の追加`
 - `fix: バグ修正`
@@ -145,17 +166,41 @@ Gitフックを削除するだけです：
 rm .git/hooks/prepare-commit-msg
 ```
 
+## デバッグ
+
+デバッグログを出力するには、環境変数 `COMMIT_AI_DEBUG=1` を設定してください：
+
+```bash
+export COMMIT_AI_DEBUG=1
+git commit
+```
+
+デバッグログには以下の情報が含まれます：
+- プログラムの起動と引数情報
+- ステージングされたファイルの処理状況
+- API呼び出しの詳細
+- エラーの原因特定
+
+### よくあるデバッグメッセージ
+
+- `SKIP: No staged changes found` - ステージングされたファイルがない
+- `ERROR: OPENAI_API_KEY environment variable is not set` - APIキーが設定されていない
+- `Excluding file (matches exclude pattern)` - 除外パターンマッチ
+- `ERROR: OpenAI API call failed` - API呼び出しエラー
+
 ## トラブルシューティング
 
 ### コミットメッセージが生成されない場合
 1. OpenAI APIキーが正しく設定されているか確認
 2. ステージングされたファイルがあるか確認（`git status`）
 3. 除外ファイルパターンに該当していないか確認
+4. デバッグモードで実行してログを確認
 
 ### エラーが発生する場合
 - ネットワーク接続を確認
 - OpenAI APIの利用制限を確認
 - Goのバージョンが1.24.5以上であることを確認
+- デバッグログでエラーの詳細を確認
 
 ## ライセンス
 
