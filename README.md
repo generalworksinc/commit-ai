@@ -185,8 +185,30 @@ git commit
 
 - `SKIP: No staged changes found` - ステージングされたファイルがない
 - `ERROR: OPENAI_API_KEY environment variable is not set` - APIキーが設定されていない
-- `Excluding file (matches exclude pattern)` - 除外パターンマッチ
+- `Excluding file (matches exclude pattern)` - 除外パターンマッチ（ビルドファイル、依存関係など）
 - `ERROR: OpenAI API call failed` - API呼び出しエラー
+
+### 除外されるファイルパターン
+
+以下のファイル/ディレクトリは自動的に除外されます：
+
+**ビルド/出力ディレクトリ:**
+- `dist/`, `build/`, `out/`, `target/`
+
+**依存関係:**
+- `node_modules/`, `vendor/`, `__pycache__/`, `.nuget/`
+
+**バージョン管理:**
+- `.git/`, `.svn/`, `.hg/`
+
+**IDE/エディタ:**
+- `.vscode/`, `.idea/`, `.vs/`, `.settings/`
+
+**ファイルタイプ:**
+- ログファイル: `*.log`, `npm-debug.log*`
+- ロックファイル: `*.lock`, `package-lock.json`
+- バイナリ: `*.exe`, `*.dll`, `*.so`
+- 圧縮ファイル: `*.zip`, `*.tar.gz`
 
 ## トラブルシューティング
 
@@ -195,6 +217,19 @@ git commit
 2. ステージングされたファイルがあるか確認（`git status`）
 3. 除外ファイルパターンに該当していないか確認
 4. デバッグモードで実行してログを確認
+
+### gituiなどのGUIツールで動作しない場合
+Git GUIツール（gitui, GitKrakenなど）は `-m` オプション付きでコミットを実行することがあります。この場合、コミットソースが "message" となり、AI生成がスキップされます。
+
+**解決策:**
+1. **コマンドライン使用**: `git commit` （-mオプションなし）
+2. **環境変数設定**: `COMMIT_AI_FORCE=1 git commit` （強制的にAI生成を実行）
+3. **手動テスト**: `./prepare-commit-msg stdout` でコミットメッセージを確認
+
+### Gitフックが実行されない場合
+1. `.git/hooks/prepare-commit-msg` の実行権限を確認
+2. Gitフックファイルが正しい場所にあるか確認
+3. `git config core.hooksPath` が設定されていないか確認
 
 ### エラーが発生する場合
 - ネットワーク接続を確認

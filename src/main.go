@@ -62,6 +62,15 @@ var excludeRe = regexp.MustCompile(`(?i)` + // 大文字小文字を区別しな
 // ========== デバッグログ ==========
 func debugLog(format string, args ...interface{}) {
 	if os.Getenv("COMMIT_AI_DEBUG") == "1" {
+		// Gitフック時はログをファイルに出力
+		if len(os.Args) >= 2 && os.Args[1] != "stdout" {
+			logFile := "/tmp/commit_ai_debug.log"
+			if f, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
+				fmt.Fprintf(f, "[DEBUG] "+format+"\n", args...)
+				f.Close()
+			}
+		}
+		// 通常時はstderrに出力
 		fmt.Fprintf(os.Stderr, "[DEBUG] "+format+"\n", args...)
 	}
 }
@@ -215,6 +224,14 @@ func collectPrompt(ctx context.Context) (string, error) {
 // ========== メイン ==========
 func main() {
 	debugLog("Commit AI started with args: %v", os.Args)
+	debugLog("Environment variables: OPENAI_API_KEY=%s, COMMIT_AI_DEBUG=%s, COMMIT_AI_FORCE=%s",
+		os.Getenv("OPENAI_API_KEY") != "", os.Getenv("COMMIT_AI_DEBUG"), os.Getenv("COMMIT_AI_FORCE"))
+	debugLog("Current working directory: %s", func() string {
+		if cwd, err := os.Getwd(); err == nil {
+			return cwd
+		}
+		return "unknown"
+	}())
 
 	// 引数: <msg_file> <commit_source> [<sha1>]
 	// または: stdout (手動テスト用)
@@ -245,7 +262,10 @@ func main() {
 
 	// -m 指定や既存メッセージがあれば尊重（上書きしたいならここを外す）
 	// stdoutModeの場合はこのチェックをスキップ
-	if !stdoutMode {
+	// COMMIT_AI_FORCE=1 が設定されている場合は強制的に処理を続行
+	forceMode := os.Getenv("COMMIT_AI_FORCE") == "1"
+
+	if !stdoutMode && !forceMode {
 		if commitSource == "message" {
 			debugLog("SKIP: Commit source is 'message' (manual commit message specified)")
 			return
@@ -254,6 +274,8 @@ func main() {
 			debugLog("SKIP: Message file already has content")
 			return
 		}
+	} else if forceMode && commitSource == "message" {
+		debugLog("FORCE: Ignoring commit source 'message' due to COMMIT_AI_FORCE=1")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
