@@ -60,3 +60,7 @@ dist/
 # Tools directory builds
 tools/*.exe
 tools/*.test
+
+
+prepare-commit-msg
+prepare-commit-msg.exe
