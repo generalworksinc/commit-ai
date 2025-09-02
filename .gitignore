@@ -1,0 +1,62 @@
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool, specifically when used with LiteIDE
+*.out
+
+# Go workspace file
+go.work.sum
+
+# Dependency directories (uncomment if using go mod)
+# vendor/
+
+# Go build cache
+.cache/
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary files
+*.tmp
+*.temp
+*.log
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Build artifacts
+build/
+dist/
+*.tar.gz
+*.zip
+
+# Git hooks (built binaries should be ignored, but keep the directory)
+# .git/hooks/prepare-commit-msg is intentionally ignored as it's a built binary
+.git/hooks/prepare-commit-msg
+.git/hooks/prepare-commit-msg.exe
+
+# Tools directory builds
+tools/*.exe
+tools/*.test
